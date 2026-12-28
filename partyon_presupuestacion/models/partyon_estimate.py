@@ -401,15 +401,16 @@ class PartyonEstimate(models.Model):
             for line in estimate.line_ids.filtered(lambda item: not item.is_machine_cost_line):
                 if not line.product_id.need_machine_cost:
                     continue
-                machine_product = line._get_machine_cost_product()
                 machine_line = existing.filtered(
                     lambda item: item.source_line_id == line
                 )
-                if not machine_line and machine_product:
-                    machine_line = existing.filtered(
-                        lambda item: not item.source_line_id
-                        and item.product_id == machine_product
-                    )
+                if not machine_line:
+                    machine_product = line._get_machine_cost_product()
+                    if machine_product:
+                        machine_line = existing.filtered(
+                            lambda item: not item.source_line_id
+                            and item.product_id == machine_product
+                        )
                 if not machine_line:
                     machine_line = line._generate_machine_cost()
                 needed |= machine_line
@@ -526,6 +527,7 @@ class PartyonEstimate(models.Model):
                 'renting_benefit_percent': line.renting_benefit_percent,
                 'machine_time_total': line.machine_time_total,
                 'machine_time_unit_sel': line.machine_time_unit_sel,
+                'machine_product_type': line.machine_product_type,
             }) for line in self.line_ids if not line.is_machine_cost_line]
         })
         return {

@@ -41,9 +41,15 @@ class ResConfigSettings(models.TransientModel):
                                            required=True)
 
     product_machine_cost_3d = fields.Many2one('product.product',
-                                                string="Producto Costo Impresora 3D",
-                                                config_parameter='partyon_presupuestacion.product_machine_cost_3d',
-                                                required=True)
+                                                 string="Producto Costo Impresora 3D",
+                                                 config_parameter='partyon_presupuestacion.product_machine_cost_3d',
+                                                 required=True)
+
+    product_machine_cost_setup = fields.Many2one(
+        'product.product',
+        string='Producto de coste: Tiempo de poner Maquina',
+        config_parameter='partyon_presupuestacion.product_machine_cost_setup',
+    )
 
     @api.model
     def get_values(self):

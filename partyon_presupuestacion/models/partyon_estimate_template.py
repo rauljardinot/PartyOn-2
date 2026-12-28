@@ -91,15 +91,6 @@ class PartyonEstimateTemplateLine(models.Model):
     )
     is_machine_cost_line = fields.Boolean(copy=False, readonly=True)
     need_machine_cost = fields.Boolean(string="Necesita producto de coste", related='product_id.need_machine_cost')
-    machine_product_type = fields.Selection(
-        [
-            ('cnc', 'CNC'),
-            ('3d', 'Impresora 3d'),
-            ('wire', 'Hilo Caliente'),
-        ],
-        string="Tipo de producto",
-        default='cnc'
-    )
 
     # @api.onchange('product_id', 'quantity')
     # def _onchange_machine_time_total(self):

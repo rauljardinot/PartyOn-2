@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 
 from odoo import fields
+from odoo.exceptions import UserError
 from odoo.tests.common import TransactionCase
 
 
@@ -360,7 +361,7 @@ class TestPartyonEstimate(TransactionCase):
 
     def test_template_from_estimate_has_no_machine_lines(self):
         machine_product = self.env['product.product'].create({
-            'name': 'Coste de máquina (horas)',
+            'name': 'Preparación de máquina (horas)',
             'standard_price': 8.0,
             'type': 'consu',
             'uom_id': self.uom_hour.id,
@@ -372,9 +373,12 @@ class TestPartyonEstimate(TransactionCase):
             'uom_id': self.uom_unit.id,
             'need_machine_cost': True,
         })
-        self.env['ir.config_parameter'].sudo().set_param(
-            'partyon_presupuestacion.product_machine_cost_cnc', machine_product.id,
-        )
+        self.env['res.config.settings'].with_user(self.env.ref('base.user_admin')).create({
+            'product_machine_cost_cnc': self.product.id,
+            'product_machine_cost_wire': self.product.id,
+            'product_machine_cost_3d': self.product.id,
+            'product_machine_cost_setup': machine_product.id,
+        }).execute()
         estimate = self._create_estimate(line_ids=[fields.Command.create({
             'line_type': 'material',
             'product_id': source_product.id,
@@ -382,29 +386,72 @@ class TestPartyonEstimate(TransactionCase):
             'manual_quantity': 3.0,
             'uom_id': self.uom_unit.id,
             'cost_unit': 10.0,
-            'machine_time_total': 6.0,
-            'machine_time_unit_sel': 'hours',
+            'machine_product_type': 'setup',
+            'machine_time_total': 90.0,
+            'machine_time_unit_sel': 'minutes',
         })])
-        self.assertEqual(len(estimate.line_ids.filtered('is_machine_cost_line')), 1)
+        machine_line = estimate.line_ids.filtered('is_machine_cost_line')
+        self.assertEqual(len(machine_line), 1)
+        self.assertEqual(machine_line.product_id, machine_product)
+        self.assertAlmostEqual(machine_line.hours, 1.5)
+        self.assertAlmostEqual(machine_line.cost_subtotal, 12.0)
+        self.assertAlmostEqual(estimate.subtotal_cost, 42.0)
 
         template = self.env['partyon.estimate.template'].browse(
             estimate.action_save_as_template()['res_id']
         )
         self.assertEqual(len(template.line_ids), 1)
         self.assertFalse(template.line_ids.filtered('is_machine_cost_line'))
-        self.assertEqual(template.line_ids.machine_time_total, 6.0)
+        self.assertEqual(template.line_ids.machine_product_type, 'setup')
+        self.assertEqual(template.line_ids.machine_time_total, 90.0)
 
         other = self._create_estimate(template_id=template.id)
         other.action_apply_template()
         self.assertEqual(len(other.line_ids), 1)
         self.assertFalse(other.line_ids.filtered('is_machine_cost_line'))
+        self.assertEqual(other.line_ids.machine_product_type, 'setup')
 
         other.write({'line_ids': [
             fields.Command.update(line.id, {}) for line in other.line_ids
         ]})
         machine_lines = other.line_ids.filtered('is_machine_cost_line')
         self.assertEqual(len(machine_lines), 1)
-        self.assertEqual(machine_lines.hours, 6.0)
+        self.assertEqual(machine_lines.product_id, machine_product)
+        self.assertAlmostEqual(machine_lines.hours, 1.5)
+
+    def test_change_material_machine_type(self):
+        cnc_product, setup_product = self.env['product.product'].create([
+            {'name': name, 'standard_price': price, 'uom_id': self.uom_hour.id}
+            for name, price in [('CNC', 8.0), ('Preparación', 12.0)]
+        ])
+        params = self.env['ir.config_parameter'].sudo()
+        params.set_param('partyon_presupuestacion.product_machine_cost_cnc', cnc_product.id)
+        params.set_param('partyon_presupuestacion.product_machine_cost_setup', False)
+        self.product.need_machine_cost = True
+        estimate = self._create_estimate(line_ids=[fields.Command.create({
+            'product_id': self.product.id,
+            'machine_time_total': 2.0,
+            'machine_time_unit_sel': 'hours',
+        })])
+        material_line = estimate.line_ids.filtered(lambda line: not line.is_machine_cost_line)
+        machine_line = material_line.machine_cost_line_ids
+        self.assertEqual(machine_line.product_id, cnc_product)
+        machine_line.hours = 3.0
+        change_type = {'line_ids': [fields.Command.update(material_line.id, {
+            'machine_product_type': 'setup',
+        })]}
+
+        with self.assertRaisesRegex(UserError, 'Tiempo de poner Maquina.*Ajustes'), self.env.cr.savepoint():
+            estimate.write(change_type)
+        self.assertEqual(material_line.machine_product_type, 'cnc')
+        self.assertEqual(machine_line.product_id, cnc_product)
+
+        params.set_param('partyon_presupuestacion.product_machine_cost_setup', setup_product.id)
+        estimate.write(change_type)
+        self.assertEqual(estimate.line_ids.filtered('is_machine_cost_line'), machine_line)
+        self.assertEqual(machine_line.product_id, setup_product)
+        self.assertAlmostEqual(machine_line.hours, 3.0)
+        self.assertAlmostEqual(machine_line.cost_subtotal, 36.0)
 
     def test_machine_lines_keep_own_hours_with_two_product_lines(self):
         machine_product = self.env['product.product'].create({

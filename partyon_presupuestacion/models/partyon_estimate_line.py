@@ -99,6 +99,16 @@ class PartyonEstimateCostMixin(models.AbstractModel):
         string='Unidad de tiempo',
         default='minutes',
     )
+    machine_product_type = fields.Selection(
+        [
+            ('cnc', 'CNC'),
+            ('3d', 'Impresora 3d'),
+            ('wire', 'Hilo Caliente'),
+            ('setup', 'Tiempo de poner Maquina'),
+        ],
+        string='Tipo de producto',
+        default='cnc',
+    )
 
     def _get_calculation_reference_uom(self):
         self.ensure_one()
@@ -369,15 +379,6 @@ class PartyonEstimateLine(models.Model):
     machine_lines_grouped = fields.Boolean(
         related='estimate_id.machine_lines_grouped',
     )
-    machine_product_type = fields.Selection(
-        [
-            ('cnc', 'CNC'),
-            ('3d', 'Impresora 3d'),
-            ('wire', 'Hilo Caliente'),
-        ],
-        string="Tipo de producto",
-        default='cnc'
-    )
 
     @api.constrains('renting_benefit_percent')
     def _check_renting_benefit_percent(self):
@@ -414,23 +415,44 @@ class PartyonEstimateLine(models.Model):
             values.setdefault('cost_unit', product.standard_price)
         return super().create(vals_list)
 
-    def _get_machine_cost_product(self):
+    def write(self, vals):
+        if 'machine_product_type' not in vals:
+            return super().write(vals)
+        changed_lines = self.filtered(
+            lambda line: not line.is_machine_cost_line
+            and line.machine_product_type != vals['machine_product_type']
+        )
+        result = super().write(vals)
+        for line in changed_lines.filtered('need_machine_cost'):
+            if not line.machine_cost_line_ids:
+                continue
+            product = line._get_machine_cost_product(required=True)
+            # Keep the hours already entered on the linked cost line.
+            line.machine_cost_line_ids.filtered(lambda cost: cost.product_id != product).write({
+                'product_id': product.id,
+                'uom_id': product.uom_id.id,
+                'cost_unit': product.standard_price,
+            })
+        return result
+
+    def _get_machine_cost_product(self, required=False):
         """Producto de coste de maquinaria según el tipo configurado en la línea."""
         self.ensure_one()
-        if self.machine_product_type == 'cnc':
-            machine_product = 'product_machine_cost_cnc'
-        elif self.machine_product_type == '3d':
-            machine_product = 'product_machine_cost_3d'
-        elif self.machine_product_type == 'wire':
-            machine_product = 'product_machine_cost_wire'
-        else:
-            raise UserError("Debe seleccionar un producto de coste válido")
+        if not self.machine_product_type:
+            raise UserError(_('Debe seleccionar un producto de coste válido.'))
         product_id = self.env['ir.config_parameter'].sudo().get_param(
-            f"partyon_presupuestacion.{machine_product}"
+            f'partyon_presupuestacion.product_machine_cost_{self.machine_product_type}'
         )
-        if not product_id:
-            return self.env['product.product']
-        return self.env['product.product'].browse(int(product_id))
+        product = self.env['product.product'].browse(int(product_id) if product_id else []).exists()
+        if required and not product:
+            machine_label = dict(self._fields['machine_product_type']._description_selection(self.env))[
+                self.machine_product_type
+            ]
+            raise UserError(_(
+                'Configure el producto de coste de «%(machine)s» en Ajustes → Presupuestación '
+                '→ Productos de Coste de Maquinaria.', machine=machine_label,
+            ))
+        return product.with_company(self.company_id)
 
     def _generate_machine_cost(self):
         self.ensure_one()
@@ -438,10 +460,7 @@ class PartyonEstimateLine(models.Model):
         if self.machine_time_total <= 0:
             raise UserError("Debe especificar un tiempo de maquinaria mayor a 0. No se ha añadido la linea de maquinaria!")
 
-        machine_product = self._get_machine_cost_product()
-
-        if not machine_product:
-            raise UserError("Configure el producto de coste de maquinaria.")
+        machine_product = self._get_machine_cost_product(required=True)
 
         machine_hours = self.machine_time_total
         if self.machine_time_unit_sel == 'minutes':

@@ -37,6 +37,10 @@
                             <setting id="setings_product_machine_3d" help="Añade aquí el producto de coste de maquinaria de la impresora 3d.">
                                 <field name="product_machine_cost_3d"/>
                             </setting>
+                            <setting id="settings_product_machine_setup"
+                                     help="Producto de coste para el tiempo de preparación de la máquina. Usa un producto con una unidad de medida de tiempo, por ejemplo, Horas.">
+                                <field name="product_machine_cost_setup"/>
+                            </setting>
                         </block>
                     </app>
                 </xpath>
