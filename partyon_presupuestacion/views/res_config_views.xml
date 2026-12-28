@@ -38,7 +38,7 @@
                                 <field name="product_machine_cost_3d"/>
                             </setting>
                             <setting id="settings_product_machine_setup"
-                                     help="Producto de coste para el tiempo de preparación de la máquina. Usa un producto con una unidad de medida de tiempo, por ejemplo, Horas.">
+                                     help="Producto de coste adicional para el tiempo de preparación de la máquina. Usa un producto con una unidad de medida de tiempo, por ejemplo, Horas.">
                                 <field name="product_machine_cost_setup"/>
                             </setting>
                         </block>

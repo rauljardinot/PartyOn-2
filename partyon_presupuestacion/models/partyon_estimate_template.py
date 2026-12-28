@@ -139,4 +139,6 @@ class PartyonEstimateTemplateLine(models.Model):
             'is_machine_cost_line': self.is_machine_cost_line,
             'need_machine_cost': self.need_machine_cost,
             'machine_product_type': self.machine_product_type,
+            'machine_setup_time_total': self.machine_setup_time_total,
+            'machine_setup_time_unit_sel': self.machine_setup_time_unit_sel,
         }

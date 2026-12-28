@@ -9,15 +9,17 @@
                     <group>
                         <group string="Recurso">
                             <field name="line_type"/>
-                            <field name="product_id" options="{'no_create': True, 'no_open': True}"/>
+                            <field name="product_id" readonly="is_machine_setup_line"
+                                   options="{'no_create': True, 'no_open': True}"/>
                             <field name="name" force_save="1"/>
                         </group>
                         <group string="Cálculo">
                             <field name="calculation_method" readonly="product_id" force_save="1"/>
                             <field name="manual_quantity" invisible="calculation_method != 'manual'"/>
-                            <field name="time_unit_sel" invisible="calculation_method != 'hours'"/>
-                            <field name="hours" invisible="calculation_method != 'hours'"/>
-                            <field name="pieces" invisible="calculation_method not in ('area', 'volume', 'hours', 'length')"/>
+                            <field name="time_unit_sel" invisible="calculation_method != 'hours'" readonly="is_machine_setup_line"/>
+                            <field name="hours" invisible="calculation_method != 'hours'" readonly="is_machine_setup_line"/>
+                            <field name="pieces" invisible="calculation_method not in ('area', 'volume', 'hours', 'length')"
+                                   readonly="is_machine_setup_line"/>
                             <field name="renting_benefit_percent"
                                    string="Beneficio"
                                    invisible="not parent.is_for_renting"
@@ -26,26 +28,32 @@
                                    invisible="not parent.is_for_renting"
                                    widget="percentage"/>
 
-                            <separator string="Tiempo de Máquina" invisible="not product_id or not need_machine_cost"/>
-                            <field name="machine_time_total" invisible="not product_id or not need_machine_cost"/>
-                            <field name="machine_time_unit_sel" widget="radio" invisible="not product_id or not need_machine_cost"/>
-                            <field name="machine_product_type" invisible="not product_id or not need_machine_cost"/>
+                            <separator string="Tiempo de Máquina" invisible="not need_machine_cost or is_machine_cost_line"/>
+                            <field name="machine_time_total" invisible="not need_machine_cost or is_machine_cost_line"/>
+                            <field name="machine_time_unit_sel" widget="radio" invisible="not need_machine_cost or is_machine_cost_line"/>
+                            <field name="machine_product_type" invisible="not need_machine_cost or is_machine_cost_line"/>
+                            <field name="machine_setup_time_total" invisible="not need_machine_cost or is_machine_cost_line"/>
+                            <field name="machine_setup_time_unit_sel" widget="radio"
+                                   invisible="not need_machine_cost or is_machine_cost_line"/>
                             <field name="need_machine_cost" invisible="1"/>
+                            <field name="is_machine_cost_line" invisible="1"/>
+                            <field name="is_machine_setup_line" invisible="1"/>
                             <field name="machine_lines_grouped" invisible="1"/>
                         </group>
                     </group>
                     <group string="Costes de maquinaria"
-                           invisible="not machine_lines_grouped or not need_machine_cost">
+                           invisible="not machine_lines_grouped or not need_machine_cost or is_machine_cost_line">
                         <field name="machine_cost_line_ids" nolabel="1">
                             <list create="0" delete="0" editable="bottom">
                                 <field name="product_id" readonly="1"/>
                                 <field name="name" readonly="1"/>
-                                <field name="hours" string="Horas"/>
-                                <field name="time_unit_sel" string="Unidad de tiempo"/>
+                                <field name="hours" string="Horas" readonly="is_machine_setup_line"/>
+                                <field name="time_unit_sel" string="Unidad de tiempo" readonly="is_machine_setup_line"/>
                                 <field name="quantity" string="Cantidad calculada" readonly="1"/>
                                 <field name="uom_id" readonly="1"/>
                                 <field name="cost_unit" string="Coste por hora"/>
                                 <field name="cost_subtotal" string="Coste total" readonly="1"/>
+                                <field name="is_machine_setup_line" column_invisible="1"/>
                                 <field name="currency_id" column_invisible="1"/>
                             </list>
                         </field>

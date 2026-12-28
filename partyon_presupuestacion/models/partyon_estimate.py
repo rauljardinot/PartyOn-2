@@ -373,10 +373,12 @@ class PartyonEstimate(models.Model):
 
     def write(self, vals):
         vals = dict(vals)
-        rental_records = self.filtered(
+        # Sync once, after all line commands have been applied.
+        estimates = self.with_context(skip_machine_cost_sync=True) if 'line_ids' in vals else self
+        rental_records = estimates.filtered(
             lambda estimate: vals.get('is_for_renting', estimate.is_for_renting)
         )
-        regular_records = self - rental_records
+        regular_records = estimates - rental_records
         result = True
         if regular_records:
             result = super(PartyonEstimate, regular_records).write(vals) and result
@@ -390,38 +392,50 @@ class PartyonEstimate(models.Model):
     def _sync_machine_cost_lines(self):
         """Reconcilia las líneas de coste de maquinaria del presupuesto.
 
-        Crea la línea de máquina que falta para cada línea de producto que la
-        requiere y elimina las que hayan quedado huérfanas (su línea de origen
-        ya no existe o ya no necesita maquinaria). No modifica las horas de las
-        líneas de máquina ya existentes.
+        Conserva las horas editadas de la máquina. La preparación se calcula
+        por separado según el tiempo indicado en el material.
         """
         for estimate in self:
             existing = estimate.line_ids.filtered('is_machine_cost_line')
+            setup_lines = existing.filtered('is_machine_setup_line')
+            operation_lines = existing - setup_lines
             needed = self.env['partyon.estimate.line']
-            for line in estimate.line_ids.filtered(lambda item: not item.is_machine_cost_line):
-                if not line.product_id.need_machine_cost:
-                    continue
-                machine_line = existing.filtered(
+            for line in estimate.line_ids.filtered(lambda item: not item.is_machine_cost_line and item.need_machine_cost):
+                machine_line = operation_lines.filtered(
                     lambda item: item.source_line_id == line
                 )
                 if not machine_line:
                     machine_product = line._get_machine_cost_product()
                     if machine_product:
-                        machine_line = existing.filtered(
+                        machine_line = operation_lines.filtered(
                             lambda item: not item.source_line_id
                             and item.product_id == machine_product
                         )
                 if not machine_line:
                     machine_line = line._generate_machine_cost()
                 needed |= machine_line
-            orphan = existing.filtered(
-                lambda item: item.source_line_id
-                and (
-                    item.source_line_id not in estimate.line_ids
-                    or not item.source_line_id.product_id.need_machine_cost
-                )
-            ) - needed
-            orphan.unlink()
+
+                if line.machine_setup_time_total > 0:
+                    if line.machine_time_total <= 0:
+                        raise UserError(_(
+                            'Indique el tiempo de funcionamiento de la máquina antes de añadir la preparación.'
+                        ))
+                    setup_line = setup_lines.filtered(lambda item: item.source_line_id == line)[:1]
+                    if setup_line:
+                        hours = line._get_machine_setup_hours()
+                        if setup_line.hours != hours or setup_line.time_unit_sel != 'hours':
+                            setup_line.write({'hours': hours, 'time_unit_sel': 'hours'})
+                    else:
+                        setup_line = line._generate_machine_cost(setup=True)
+                    needed |= setup_line
+
+            # Keep legacy operation lines that were created without a source.
+            (operation_lines.filtered('source_line_id') - needed).unlink()
+            obsolete_setup = setup_lines - needed
+            if obsolete_setup:
+                # Estimators can edit preparation time but cannot unlink lines manually.
+                obsolete_setup.check_access('write')
+                obsolete_setup.sudo().unlink()
 
     def copy(self, default=None):
         values = dict(default or {})
@@ -528,6 +542,8 @@ class PartyonEstimate(models.Model):
                 'machine_time_total': line.machine_time_total,
                 'machine_time_unit_sel': line.machine_time_unit_sel,
                 'machine_product_type': line.machine_product_type,
+                'machine_setup_time_total': line.machine_setup_time_total,
+                'machine_setup_time_unit_sel': line.machine_setup_time_unit_sel,
             }) for line in self.line_ids if not line.is_machine_cost_line]
         })
         return {

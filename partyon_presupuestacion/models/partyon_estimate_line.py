@@ -104,11 +104,25 @@ class PartyonEstimateCostMixin(models.AbstractModel):
             ('cnc', 'CNC'),
             ('3d', 'Impresora 3d'),
             ('wire', 'Hilo Caliente'),
-            ('setup', 'Tiempo de poner Maquina'),
         ],
         string='Tipo de producto',
         default='cnc',
     )
+    machine_setup_time_total = fields.Float(
+        string='Tiempo de poner máquina',
+        help='Tiempo total de preparación de la máquina para esta línea, independiente del número de piezas.',
+    )
+    machine_setup_time_unit_sel = fields.Selection(
+        [('minutes', 'Minutos'), ('hours', 'Horas')],
+        string='Unidad de tiempo de preparación',
+        default='minutes',
+        required=True,
+    )
+
+    @api.constrains('machine_setup_time_total')
+    def _check_machine_setup_time(self):
+        if any(line.machine_setup_time_total < 0 for line in self):
+            raise ValidationError(_('El tiempo de poner máquina no puede ser negativo.'))
 
     def _get_calculation_reference_uom(self):
         self.ensure_one()
@@ -365,6 +379,7 @@ class PartyonEstimateLine(models.Model):
     machine_time_per_unit = fields.Float(string="Tiempo de máquina por unidad") # compute='_compute_machine_time_per_unit'
     need_machine_cost = fields.Boolean(string="Necesita producto de coste", related='product_id.need_machine_cost')
     is_machine_cost_line = fields.Boolean(copy=False, readonly=True)
+    is_machine_setup_line = fields.Boolean(copy=False, readonly=True)
     source_line_id = fields.Many2one(
         'partyon.estimate.line',
         string='Línea origen',
@@ -416,61 +431,89 @@ class PartyonEstimateLine(models.Model):
         return super().create(vals_list)
 
     def write(self, vals):
-        if 'machine_product_type' not in vals:
-            return super().write(vals)
-        changed_lines = self.filtered(
-            lambda line: not line.is_machine_cost_line
-            and line.machine_product_type != vals['machine_product_type']
-        )
+        changed_lines = self.browse()
+        if 'machine_product_type' in vals:
+            changed_lines = self.filtered(
+                lambda line: not line.is_machine_cost_line
+                and line.machine_product_type != vals['machine_product_type']
+            )
         result = super().write(vals)
         for line in changed_lines.filtered('need_machine_cost'):
-            if not line.machine_cost_line_ids:
+            operation_lines = line.machine_cost_line_ids.filtered(lambda cost: not cost.is_machine_setup_line)
+            if not operation_lines:
                 continue
             product = line._get_machine_cost_product(required=True)
             # Keep the hours already entered on the linked cost line.
-            line.machine_cost_line_ids.filtered(lambda cost: cost.product_id != product).write({
+            operation_lines.filtered(lambda cost: cost.product_id != product).write({
                 'product_id': product.id,
                 'uom_id': product.uom_id.id,
                 'cost_unit': product.standard_price,
             })
+        setup_inputs = {'machine_setup_time_total', 'machine_setup_time_unit_sel', 'product_id', 'machine_time_total'}
+        if setup_inputs.intersection(vals) and not self.env.context.get('skip_machine_cost_sync'):
+            self.filtered(
+                lambda line: not line.is_machine_cost_line and (
+                    line.machine_setup_time_total
+                    or line.machine_cost_line_ids.filtered('is_machine_setup_line')
+                )
+            ).estimate_id._sync_machine_cost_lines()
         return result
 
-    def _get_machine_cost_product(self, required=False):
-        """Producto de coste de maquinaria según el tipo configurado en la línea."""
+    def unlink(self):
+        # Delete linked costs before PostgreSQL clears their source_line_id.
+        dependent_costs = self.machine_cost_line_ids - self
+        if dependent_costs:
+            self.check_access('unlink')
+            dependent_costs.unlink()
+        return super().unlink()
+
+    def _get_machine_cost_product(self, required=False, *, setup=False):
+        """Producto configurado para la operación elegida o para la preparación."""
         self.ensure_one()
-        if not self.machine_product_type:
+        machine_type = 'setup' if setup else self.machine_product_type
+        if not machine_type:
             raise UserError(_('Debe seleccionar un producto de coste válido.'))
         product_id = self.env['ir.config_parameter'].sudo().get_param(
-            f'partyon_presupuestacion.product_machine_cost_{self.machine_product_type}'
+            f'partyon_presupuestacion.product_machine_cost_{machine_type}'
         )
         product = self.env['product.product'].browse(int(product_id) if product_id else []).exists()
         if required and not product:
-            machine_label = dict(self._fields['machine_product_type']._description_selection(self.env))[
-                self.machine_product_type
-            ]
+            machine_label = _('Tiempo de poner máquina') if setup else dict(
+                self._fields['machine_product_type']._description_selection(self.env)
+            )[machine_type]
             raise UserError(_(
                 'Configure el producto de coste de «%(machine)s» en Ajustes → Presupuestación '
                 '→ Productos de Coste de Maquinaria.', machine=machine_label,
             ))
+        if setup and product and not product.uom_id._has_common_reference(self.env.ref('uom.product_uom_hour')):
+            raise UserError(_('El producto de coste de «Tiempo de poner máquina» debe usar una unidad de tiempo.'))
         return product.with_company(self.company_id)
 
-    def _generate_machine_cost(self):
+    def _get_machine_setup_hours(self):
         self.ensure_one()
+        return (
+            self.machine_setup_time_total / 60.0
+            if self.machine_setup_time_unit_sel == 'minutes' else self.machine_setup_time_total
+        )
 
+    def _generate_machine_cost(self, *, setup=False):
+        self.ensure_one()
         if self.machine_time_total <= 0:
             raise UserError("Debe especificar un tiempo de maquinaria mayor a 0. No se ha añadido la linea de maquinaria!")
 
-        machine_product = self._get_machine_cost_product(required=True)
-
-        machine_hours = self.machine_time_total
-        if self.machine_time_unit_sel == 'minutes':
-            machine_hours = self.machine_time_total / 60
+        machine_product = self._get_machine_cost_product(required=True, setup=setup)
+        if setup:
+            machine_hours = self._get_machine_setup_hours()
+        else:
+            machine_hours = self.machine_time_total
+            if self.machine_time_unit_sel == 'minutes':
+                machine_hours = self.machine_time_total / 60
 
         vals = {
             'product_id': machine_product.id,
             'estimate_id': self.estimate_id.id,
             'source_line_id': self.id,
-            'name': 'Linea de coste de maquinaria',
+            'name': _('Tiempo de poner máquina') if setup else _('Linea de coste de maquinaria'),
             'line_type': 'extra',
             'calculation_method': 'hours',
             'cost_unit': machine_product.standard_price,
@@ -478,6 +521,7 @@ class PartyonEstimateLine(models.Model):
             'time_unit_sel': 'hours',
             'pieces': 1.0,
             'is_machine_cost_line': True,
+            'is_machine_setup_line': setup,
         }
 
         partyon_line = self.env['partyon.estimate.line'].create(vals)
@@ -507,6 +551,8 @@ class PartyonEstimateLine(models.Model):
             'machine_time_total': self.machine_time_total,
             'machine_time_unit_sel': self.machine_time_unit_sel,
             'machine_product_type': self.machine_product_type,
+            'machine_setup_time_total': self.machine_setup_time_total,
+            'machine_setup_time_unit_sel': self.machine_setup_time_unit_sel,
         }
 
     @api.depends('product_id', 'quantity')
