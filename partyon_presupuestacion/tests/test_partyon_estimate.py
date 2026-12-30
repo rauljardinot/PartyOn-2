@@ -222,6 +222,74 @@ class TestPartyonEstimate(TransactionCase):
         self.assertAlmostEqual(estimate.margin_amount, 6.6)
         self.assertAlmostEqual(estimate.margin_percent, 0.3)
 
+    def test_custom_line_margin_preserves_global_margin_and_machine_prices(self):
+        machine = self.env['product.product'].create({
+            'name': 'Máquina por hora', 'uom_id': self.uom_hour.id, 'standard_price': 50.0,
+        })
+        params = self.env['ir.config_parameter'].sudo()
+        for machine_type in ('cnc', 'setup'):
+            params.set_param(f'partyon_presupuestacion.product_machine_cost_{machine_type}', machine.id)
+        self.product.need_machine_cost = True
+        estimate = self._create_estimate(margin_value=40.0, line_ids=[fields.Command.create({
+            'product_id': self.product.id,
+            'manual_quantity': 10.0,
+            'machine_time_total': 60.0,
+            'machine_setup_time_total': 30.0,
+        })])
+        material = estimate.line_ids.filtered(lambda line: not line.is_machine_cost_line)
+        machines = material.machine_cost_line_ids
+        setup = machines.filtered('is_machine_setup_line')
+        operation = machines - setup
+        self.assertAlmostEqual(estimate.sale_price, 245.0)
+
+        with Form(estimate, view='partyon_presupuestacion.partyon_estimate_view_form') as form:
+            with form.line_ids.edit(0) as line_form:
+                line_form.use_custom_margin = True
+        self.assertAlmostEqual(estimate.margin_value, 40.0)
+        self.assertAlmostEqual(material.sale_subtotal, 100.0)
+        self.assertAlmostEqual(operation.sale_subtotal, 70.0)
+        self.assertAlmostEqual(setup.sale_subtotal, 35.0)
+        self.assertAlmostEqual(estimate.sale_price, 205.0)
+        self.assertAlmostEqual(estimate.margin_amount, 30.0)
+        self.assertAlmostEqual(estimate.margin_percent, 30.0 / 175.0)
+
+        estimate.margin_value = 60.0
+        self.assertAlmostEqual(material.sale_subtotal, 100.0)
+        self.assertAlmostEqual(operation.sale_subtotal, 80.0)
+        self.assertAlmostEqual(setup.sale_subtotal, 40.0)
+        self.assertAlmostEqual(estimate.sale_price, 220.0)
+
+        material.custom_margin_percent = 15.0
+        self.assertAlmostEqual(estimate.sale_price, 235.0)
+        material.use_custom_margin = False
+        self.assertAlmostEqual(estimate.sale_price, 280.0)
+
+    def test_custom_line_margin_copies_and_only_applies_in_percentage_mode(self):
+        estimate = self._create_estimate()
+        line = estimate.line_ids
+        line.write({'use_custom_margin': True, 'custom_margin_percent': 0.0})
+        with self.assertRaisesRegex(ValidationError, 'margen propio.*negativo'), self.env.cr.savepoint():
+            line.custom_margin_percent = -1.0
+
+        template_id = estimate.action_save_as_template()['res_id']
+        from_template = self._create_estimate(template_id=template_id, line_ids=[])
+        from_template.action_apply_template()
+        version = self.env['partyon.estimate'].browse(estimate.action_new_version()['res_id'])
+        for copied in (from_template, version):
+            self.assertTrue(copied.line_ids.use_custom_margin)
+            self.assertEqual(copied.line_ids.custom_margin_percent, 0.0)
+            self.assertAlmostEqual(copied.sale_price, 100.0)
+            copied.write({'margin_type': 'amount', 'margin_value': 50.0})
+            self.assertAlmostEqual(copied.line_ids.sale_subtotal, 150.0)
+            copied.write({'margin_type': 'manual', 'manual_sale_price': 170.0})
+            self.assertAlmostEqual(copied.line_ids.sale_subtotal, 170.0)
+            copied.write({'is_for_renting': True})
+            copied.line_ids.write({'discount_renting': 0.0, 'renting_benefit_percent': 0.2})
+            self.assertAlmostEqual(copied.line_ids.sale_subtotal, 120.0)
+            self.assertAlmostEqual(copied.sale_price, 120.0)
+            copied.write({'is_for_renting': False})
+            self.assertAlmostEqual(copied.sale_price, 100.0)
+
     def test_dimension_and_consumption_uom_conversion(self):
         estimate = self._create_estimate(line_ids=[
             fields.Command.create({
