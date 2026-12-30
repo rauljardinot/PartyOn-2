@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 
+from math import isfinite
+
 from odoo import api, fields, models, _
 from odoo.exceptions import ValidationError
 from odoo.exceptions import UserError
@@ -18,7 +20,8 @@ CALCULATION_METHODS = [
     ('area', 'Área'),
     ('volume', 'Volumen'),
     ('hours', 'Horas'),
-    ('length', "Largo")
+    ('length', 'Largo'),
+    ('fuel', 'Consumo de gasolina'),
 ]
 
 
@@ -69,6 +72,10 @@ class PartyonEstimateCostMixin(models.AbstractModel):
     height = fields.Float(string='Largo')
     depth = fields.Float(string='Profundidad')
     hours = fields.Float(string='Tiempo')
+    travel_distance_km = fields.Float(string='Distancia km', help='Distancia total del desplazamiento.')
+    travel_duration_hours = fields.Float(string='Horas de trayecto', help='Duración total del desplazamiento en horas.')
+    travel_worker_count = fields.Integer(string='Nº Operarios', default=1)
+    fuel_consumption_per_km = fields.Float(string='Consumo / km (l)', readonly=True)
     waste_percent = fields.Float(
         string='Merma (%)',
         help='Porcentaje adicional de material por recortes, pruebas o desperdicio.',
@@ -131,8 +138,15 @@ class PartyonEstimateCostMixin(models.AbstractModel):
             'volume': 'uom.product_uom_cubic_meter',
             'hours': 'uom.product_uom_hour',
             'length': 'uom.product_uom_meter',
+            'fuel': 'uom.product_uom_litre',
         }
         return self.env.ref(xml_ids[self.calculation_method])
+
+    @api.model
+    def _get_fuel_consumption(self):
+        return float(self.env['ir.config_parameter'].sudo().get_param(
+            'partyon_presupuestacion.fuel_consumption_per_km', 0.0,
+        ))
 
     def _get_calculation_method_from_uom(self, uom):
         if not uom:
@@ -164,6 +178,7 @@ class PartyonEstimateCostMixin(models.AbstractModel):
         'calculation_method', 'manual_quantity', 'pieces', 'width', 'height',
         'depth', 'hours', 'time_unit_sel', 'waste_percent', 'dimension_uom_id',
         'dimension_uom_id.factor', 'uom_id', 'uom_id.factor',
+        'travel_distance_km', 'fuel_consumption_per_km',
     )
     def _compute_quantity(self):
         for line in self:
@@ -208,6 +223,14 @@ class PartyonEstimateCostMixin(models.AbstractModel):
                     if line.uom_id and reference_uom._has_common_reference(line.uom_id)
                     else base_quantity
                 )
+            elif line.calculation_method == 'fuel':
+                litres = line.travel_distance_km * line.fuel_consumption_per_km
+                reference_uom = line._get_calculation_reference_uom()
+                line.quantity = (
+                    reference_uom._compute_quantity(litres, line.uom_id, round=False)
+                    if line.uom_id and reference_uom._has_common_reference(line.uom_id)
+                    else litres
+                )
             else:
                 line.quantity = line.manual_quantity
 
@@ -220,11 +243,59 @@ class PartyonEstimateCostMixin(models.AbstractModel):
     def _onchange_product_id(self):
         for line in self:
             if not line.product_id:
+                if line.calculation_method == 'fuel':
+                    line.calculation_method = 'manual'
+                    line.uom_id = False
                 continue
             line.name = line.product_id.display_name
             line.uom_id = line.product_id.uom_id
             line.cost_unit = line.product_id.standard_price
-            line.calculation_method = line._get_calculation_method_from_uom(line.product_id.uom_id)
+            if line.product_id.need_travel_cost:
+                line.calculation_method = 'fuel'
+                line.fuel_consumption_per_km = line._get_fuel_consumption()
+            else:
+                line.calculation_method = line._get_calculation_method_from_uom(line.product_id.uom_id)
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        for values in vals_list:
+            product = self.env['product.product'].browse(values.get('product_id')).exists()
+            if not product:
+                continue
+            if product.need_travel_cost:
+                values['calculation_method'] = 'fuel'
+                if 'fuel_consumption_per_km' not in values:
+                    values['fuel_consumption_per_km'] = self._get_fuel_consumption()
+            elif values.get('calculation_method') in (None, 'manual'):
+                calculation_method = self._get_calculation_method_from_uom(product.uom_id)
+                if calculation_method != 'manual':
+                    values['calculation_method'] = calculation_method
+            values.setdefault('uom_id', product.uom_id.id)
+            values.setdefault('name', product.display_name)
+            values.setdefault('cost_unit', product.standard_price)
+        return super().create(vals_list)
+
+    def write(self, vals):
+        if 'product_id' not in vals:
+            return super().write(vals)
+        product = self.env['product.product'].browse(vals['product_id'])
+        switched_lines = self.filtered(lambda line: line.product_id != product and (
+            line.calculation_method == 'fuel' or product.need_travel_cost
+        ))
+        if switched_lines:
+            product_vals = dict(vals)
+            if product.need_travel_cost:
+                product_vals['calculation_method'] = 'fuel'
+                if 'fuel_consumption_per_km' not in product_vals:
+                    product_vals['fuel_consumption_per_km'] = self._get_fuel_consumption()
+            else:
+                product_vals['calculation_method'] = self._get_calculation_method_from_uom(product.uom_id)
+            product_vals.setdefault('uom_id', product.uom_id.id)
+            if product:
+                product_vals.setdefault('name', product.display_name)
+                product_vals.setdefault('cost_unit', product.standard_price)
+            super(PartyonEstimateCostMixin, switched_lines).write(product_vals)
+        return super(PartyonEstimateCostMixin, self - switched_lines).write(vals)
 
     @api.onchange('calculation_method')
     def _onchange_calculation_method(self):
@@ -244,7 +315,8 @@ class PartyonEstimateCostMixin(models.AbstractModel):
     @api.constrains(
         'calculation_method', 'manual_quantity', 'pieces', 'width', 'height',
         'depth', 'hours', 'waste_percent', 'cost_unit', 'dimension_uom_id',
-        'uom_id', 'product_id',
+        'uom_id', 'product_id', 'travel_distance_km', 'travel_duration_hours',
+        'travel_worker_count', 'fuel_consumption_per_km',
     )
     def _check_cost_inputs(self):
         for line in self:
@@ -264,6 +336,17 @@ class PartyonEstimateCostMixin(models.AbstractModel):
                 raise ValidationError(_('La profundidad debe ser mayor que cero.'))
             if line.calculation_method == 'hours' and (line.hours <= 0 or line.pieces <= 0):
                 raise ValidationError(_('Las horas y las piezas deben ser mayores que cero.')) # Checkear aqui.
+            if line.calculation_method == 'fuel':
+                if not line.product_id:
+                    raise ValidationError(_('Seleccione un producto de gasolina para calcular el desplazamiento.'))
+                if not isfinite(line.fuel_consumption_per_km) or line.fuel_consumption_per_km <= 0:
+                    raise ValidationError(_('Configure un «Consumo / km (l)» mayor que cero en Ajustes → Presupuestación → Transporte.'))
+                if (
+                    not isfinite(line.travel_distance_km) or line.travel_distance_km <= 0
+                    or not isfinite(line.travel_duration_hours) or line.travel_duration_hours <= 0
+                    or line.travel_worker_count <= 0
+                ):
+                    raise ValidationError(_('La distancia, las horas de trayecto y el número de operarios deben ser mayores que cero.'))
             if line.calculation_method != 'manual':
                 reference_uom = line._get_calculation_reference_uom()
                 if not line.uom_id or not reference_uom._has_common_reference(line.uom_id):
@@ -273,12 +356,11 @@ class PartyonEstimateCostMixin(models.AbstractModel):
                     raise ValidationError(_(
                         'La línea "%(line)s" no se puede guardar: la unidad de consumo '
                         '"%(uom)s" no es compatible con el método de cálculo "%(method)s". '
-                        'Se espera una unidad de %(category)s (por ejemplo "%(example)s").'
+                        'Se espera una unidad compatible con "%(example)s".'
                     ) % {
                         'line': line_desc,
                         'uom': current_uom,
                         'method': method_label,
-                        'category': reference_uom.category_id.name or reference_uom.display_name,
                         'example': reference_uom.display_name,
                     })
                 if line.product_id and line.uom_id != line.product_id.uom_id:
@@ -394,6 +476,13 @@ class PartyonEstimateLine(models.Model):
     machine_lines_grouped = fields.Boolean(
         related='estimate_id.machine_lines_grouped',
     )
+    is_travel_cost_line = fields.Boolean(copy=False, readonly=True)
+    travel_cost_line_ids = fields.One2many(
+        'partyon.estimate.line',
+        'source_line_id',
+        string='Horas de desplazamiento',
+        domain=[('is_travel_cost_line', '=', True)],
+    )
 
     @api.constrains('renting_benefit_percent')
     def _check_renting_benefit_percent(self):
@@ -418,17 +507,10 @@ class PartyonEstimateLine(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
-        for values in vals_list:
-            product = self.env['product.product'].browse(values.get('product_id')).exists()
-            if not product:
-                continue
-            calculation_method = self._get_calculation_method_from_uom(product.uom_id)
-            if calculation_method != 'manual' and values.get('calculation_method') in (None, 'manual'):
-                values['calculation_method'] = calculation_method
-            values.setdefault('uom_id', product.uom_id.id)
-            values.setdefault('name', product.display_name)
-            values.setdefault('cost_unit', product.standard_price)
-        return super().create(vals_list)
+        lines = super().create(vals_list)
+        if not self.env.context.get('skip_travel_cost_sync'):
+            lines.filtered(lambda line: line.calculation_method == 'fuel').estimate_id._sync_travel_cost_lines()
+        return lines
 
     def write(self, vals):
         changed_lines = self.browse()
@@ -437,6 +519,12 @@ class PartyonEstimateLine(models.Model):
                 lambda line: not line.is_machine_cost_line
                 and line.machine_product_type != vals['machine_product_type']
             )
+        travel_changed = not self.env.context.get('skip_travel_cost_sync') and bool({
+            'product_id', 'calculation_method', 'travel_distance_km', 'travel_duration_hours',
+            'travel_worker_count', 'fuel_consumption_per_km', 'estimate_id',
+        }.intersection(vals))
+        if travel_changed:
+            travel_estimates = self.filtered(lambda line: line.calculation_method == 'fuel').estimate_id
         result = super().write(vals)
         for line in changed_lines.filtered('need_machine_cost'):
             operation_lines = line.machine_cost_line_ids.filtered(lambda cost: not cost.is_machine_setup_line)
@@ -457,15 +545,43 @@ class PartyonEstimateLine(models.Model):
                     or line.machine_cost_line_ids.filtered('is_machine_setup_line')
                 )
             ).estimate_id._sync_machine_cost_lines()
+        if travel_changed:
+            travel_estimates |= self.filtered(lambda line: line.calculation_method == 'fuel').estimate_id
+            travel_estimates._sync_travel_cost_lines()
         return result
 
     def unlink(self):
         # Delete linked costs before PostgreSQL clears their source_line_id.
         dependent_costs = self.machine_cost_line_ids - self
-        if dependent_costs:
+        travel_costs = self.travel_cost_line_ids - self
+        if dependent_costs or travel_costs:
             self.check_access('unlink')
             dependent_costs.unlink()
+            travel_costs.sudo().unlink()
         return super().unlink()
+
+    def _generate_travel_cost(self, hours):
+        self.ensure_one()
+        product_id = self.env['ir.config_parameter'].sudo().get_param(
+            'partyon_presupuestacion.product_travel_cost_id',
+        )
+        product = self.env['product.product'].browse(int(product_id) if product_id else []).exists()
+        if not product or not product.active:
+            raise UserError(_('Configure el producto de «Horas de desplazamiento» en Ajustes → Presupuestación → Transporte.'))
+        if product.uom_id != self.env.ref('uom.product_uom_hour'):
+            raise UserError(_('El producto de «Horas de desplazamiento» debe tener como unidad Horas.'))
+        return self.create({
+            'estimate_id': self.estimate_id.id,
+            'source_line_id': self.id,
+            'is_travel_cost_line': True,
+            'product_id': product.id,
+            'name': _('Horas de desplazamiento'),
+            'line_type': 'labor',
+            'calculation_method': 'hours',
+            'time_unit_sel': 'hours',
+            'hours': hours,
+            'cost_unit': product.with_company(self.company_id).standard_price,
+        })
 
     def _get_machine_cost_product(self, required=False, *, setup=False):
         """Producto configurado para la operación elegida o para la preparación."""
@@ -553,6 +669,10 @@ class PartyonEstimateLine(models.Model):
             'machine_product_type': self.machine_product_type,
             'machine_setup_time_total': self.machine_setup_time_total,
             'machine_setup_time_unit_sel': self.machine_setup_time_unit_sel,
+            'travel_distance_km': self.travel_distance_km,
+            'travel_duration_hours': self.travel_duration_hours,
+            'travel_worker_count': self.travel_worker_count,
+            'fuel_consumption_per_km': self.fuel_consumption_per_km,
         }
 
     @api.depends('product_id', 'quantity')

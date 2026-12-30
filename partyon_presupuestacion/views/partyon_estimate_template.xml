@@ -26,6 +26,12 @@
                             <field name="machine_setup_time_total" invisible="not product_id or not need_machine_cost"/>
                             <field name="machine_setup_time_unit_sel" widget="radio" invisible="not product_id or not need_machine_cost"/>
                             <field name="need_machine_cost" invisible="1"/>
+
+                            <separator string="Transporte" invisible="calculation_method != 'fuel'"/>
+                            <field name="travel_distance_km" invisible="calculation_method != 'fuel'"/>
+                            <field name="travel_duration_hours" invisible="calculation_method != 'fuel'"/>
+                            <field name="travel_worker_count" invisible="calculation_method != 'fuel'"/>
+                            <field name="fuel_consumption_per_km" invisible="1" force_save="1"/>
                         </group>
                     </group>
                     <group string="Medidas" invisible="calculation_method not in ('area', 'volume', 'length')">

@@ -39,6 +39,12 @@
                             <field name="is_machine_cost_line" invisible="1"/>
                             <field name="is_machine_setup_line" invisible="1"/>
                             <field name="machine_lines_grouped" invisible="1"/>
+
+                            <separator string="Transporte" invisible="calculation_method != 'fuel'"/>
+                            <field name="travel_distance_km" invisible="calculation_method != 'fuel'"/>
+                            <field name="travel_duration_hours" invisible="calculation_method != 'fuel'"/>
+                            <field name="travel_worker_count" invisible="calculation_method != 'fuel'"/>
+                            <field name="fuel_consumption_per_km" invisible="1" force_save="1"/>
                         </group>
                     </group>
                     <group string="Costes de maquinaria"
@@ -54,6 +60,17 @@
                                 <field name="cost_unit" string="Coste por hora"/>
                                 <field name="cost_subtotal" string="Coste total" readonly="1"/>
                                 <field name="is_machine_setup_line" column_invisible="1"/>
+                                <field name="currency_id" column_invisible="1"/>
+                            </list>
+                        </field>
+                    </group>
+                    <group string="Horas de desplazamiento" invisible="calculation_method != 'fuel' or not travel_cost_line_ids">
+                        <field name="travel_cost_line_ids" nolabel="1" readonly="1">
+                            <list create="0" edit="0" delete="0" open_form_view="0">
+                                <field name="product_id"/>
+                                <field name="quantity" string="Horas de mano de obra"/>
+                                <field name="cost_unit" string="Coste por hora"/>
+                                <field name="cost_subtotal" string="Coste total"/>
                                 <field name="currency_id" column_invisible="1"/>
                             </list>
                         </field>
@@ -178,6 +195,7 @@
                             <field name="machine_lines_grouped" invisible="1"/>
                             <field name="line_ids"
                                    invisible="machine_lines_grouped"
+                                   domain="[('is_travel_cost_line', '=', False)]"
                                    mode="list"
                                    context="{'form_view_ref': 'partyon_presupuestacion.partyon_estimate_line_view_form', 'dialog_size': 'large'}">
                                 <list default_order="sequence, id">
@@ -206,7 +224,7 @@
                             </field>
                             <field name="line_ids"
                                    invisible="not machine_lines_grouped"
-                                   domain="['|', ('is_machine_cost_line', '=', False), ('source_line_id', '=', False)]"
+                                   domain="[('is_travel_cost_line', '=', False), '|', ('is_machine_cost_line', '=', False), ('source_line_id', '=', False)]"
                                    mode="list"
                                    context="{'form_view_ref': 'partyon_presupuestacion.partyon_estimate_line_view_form', 'dialog_size': 'large'}">
                                 <list default_order="sequence, id">

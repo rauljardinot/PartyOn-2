@@ -48,6 +48,128 @@ class TestPartyonEstimate(TransactionCase):
         estimate_values.update(values)
         return self.env['partyon.estimate'].create(estimate_values)
 
+    def _transport_products(self):
+        return self.env['product.product'].create([
+            {'name': 'Gasolina', 'uom_id': self.uom_litre.id, 'standard_price': 1.5, 'need_travel_cost': True},
+            {'name': 'Personal en desplazamiento', 'type': 'service', 'uom_id': self.uom_hour.id, 'standard_price': 20},
+        ])
+
+    def _configure_transport(self, labor, consumption=0.08):
+        settings = self.env['res.config.settings'].with_user(self.env.ref('base.user_admin')).create({
+            'product_machine_cost_cnc': self.product.id,
+            'product_machine_cost_wire': self.product.id,
+            'product_machine_cost_3d': self.product.id,
+            'product_travel_cost_id': labor.id,
+            'fuel_consumption_per_km': consumption,
+        })
+        settings.execute()
+
+    def test_transport_from_estimate_form_and_edit_as_estimator(self):
+        fuel_product, labor_product = self._transport_products()
+        self._configure_transport(labor_product)
+        estimator = new_test_user(self.env, login='transport_estimator',
+                                  groups='partyon_presupuestacion.group_partyon_user')
+        estimate = self._create_estimate(line_ids=[])
+        view = 'partyon_presupuestacion.partyon_estimate_view_form'
+        with Form(estimate.with_user(estimator), view=view) as form:
+            with form.line_ids.new() as line:
+                line.product_id = fuel_product
+                line.travel_distance_km = 100.0
+                line.travel_duration_hours = 1.5
+                line.travel_worker_count = 2
+                self.assertAlmostEqual(line.quantity, 8.0)
+
+        fuel = estimate.line_ids.filtered(lambda line: line.product_id == fuel_product)
+        labor = fuel.travel_cost_line_ids
+        self.assertEqual(labor.product_id, labor_product)
+        self.assertEqual(labor.line_type, 'labor')
+        self.assertAlmostEqual(labor.quantity, 3.0)
+        self.assertAlmostEqual(estimate.total_material_cost, 12.0)
+        self.assertAlmostEqual(estimate.total_labor_cost, 60.0)
+        self.assertAlmostEqual(estimate.subtotal_cost, 72.0)
+        self.assertEqual(len(estimate._prepare_detailed_sale_lines()), 2)
+
+        with Form(estimate.with_user(estimator), view=view) as form:
+            with form.line_ids.edit(0) as line:
+                line.travel_distance_km = 150.0
+                line.travel_duration_hours = 2.25
+        self.assertEqual(fuel.travel_cost_line_ids, labor)
+        self.assertAlmostEqual(fuel.quantity, 12.0)
+        self.assertAlmostEqual(labor.quantity, 4.5)
+        self.assertAlmostEqual(estimate.subtotal_cost, 108.0)
+
+        with Form(estimate.with_user(estimator), view=view) as form:
+            with form.line_ids.edit(0) as line:
+                line.product_id = self.product
+        self.assertFalse(labor.exists())
+        self.assertEqual(estimate.line_ids, fuel)
+        self.assertEqual(fuel.calculation_method, 'manual')
+
+    def test_transport_keeps_distinct_trips_in_copies_and_templates(self):
+        fuel_product, labor_product = self._transport_products()
+        self._configure_transport(labor_product)
+        estimate = self._create_estimate(line_ids=[
+            fields.Command.create({
+                'product_id': fuel_product.id,
+                'travel_distance_km': distance,
+                'travel_duration_hours': hours,
+                'travel_worker_count': workers,
+            }) for distance, hours, workers in [(100, 1.5, 2), (25, 0.5, 1)]
+        ])
+        fuels = estimate.line_ids.filtered(lambda line: line.product_id == fuel_product)
+        removed_labor = fuels[0].travel_cost_line_ids
+        kept_labor = fuels[1].travel_cost_line_ids
+        template = self.env['partyon.estimate.template'].browse(estimate.action_save_as_template()['res_id'])
+        self.assertEqual(len(template.line_ids), 2)
+
+        clone = estimate.copy()
+        reapplied = self._create_estimate(template_id=template.id)
+        reapplied.action_apply_template()
+        reapplied.action_apply_template()
+        for result in (clone, reapplied):
+            result_fuels = result.line_ids.filtered(lambda line: line.product_id == fuel_product)
+            self.assertEqual(len(result.line_ids), 4)
+            self.assertEqual(len(result_fuels), 2)
+            for line, litres, hours in zip(result_fuels, (8.0, 2.0), (3.0, 0.5)):
+                self.assertAlmostEqual(line.quantity, litres)
+                self.assertAlmostEqual(line.travel_cost_line_ids.quantity, hours)
+                self.assertEqual(line.travel_cost_line_ids.source_line_id, line)
+
+        estimate.write({'line_ids': [fields.Command.delete(fuels[0].id)]})
+        self.assertFalse(removed_labor.exists())
+        self.assertEqual(estimate.line_ids.filtered('is_travel_cost_line'), kept_labor)
+
+    def test_transport_validates_configuration_and_trip_inputs(self):
+        fuel_product, labor_product = self._transport_products()
+        with self.assertRaisesRegex(ValidationError, 'unidad Horas'), self.env.cr.savepoint():
+            self._configure_transport(self.product)
+        with self.assertRaisesRegex(ValidationError, 'consumo.*mayor que cero'), self.env.cr.savepoint():
+            self._configure_transport(labor_product, consumption=-0.08)
+        with self.assertRaisesRegex(ValidationError, 'litros'), self.env.cr.savepoint():
+            self.product.need_travel_cost = True
+
+        self._configure_transport(labor_product)
+        estimate = self._create_estimate(line_ids=[])
+        line_model = self.env['partyon.estimate.line']
+        trip = {
+            'estimate_id': estimate.id,
+            'product_id': fuel_product.id,
+            'travel_distance_km': 80.0,
+            'travel_duration_hours': 1.0,
+            'travel_worker_count': 2,
+        }
+        for invalid in ('travel_distance_km', 'travel_duration_hours', 'travel_worker_count'):
+            with self.assertRaisesRegex(ValidationError, 'número de operarios'), self.env.cr.savepoint():
+                line_model.create(dict(trip, **{invalid: 0}))
+        with self.assertRaisesRegex(UserError, 'Ajustes.*Transporte'), self.env.cr.savepoint():
+            self.env['ir.config_parameter'].sudo().set_param('partyon_presupuestacion.product_travel_cost_id', False)
+            line_model.create(trip)
+
+        fuel = line_model.create(trip)
+        self.assertAlmostEqual(fuel.quantity, 6.4)
+        fuel.travel_worker_count = 3
+        self.assertAlmostEqual(fuel.travel_cost_line_ids.quantity, 3.0)
+
     def test_configuration_values_are_defaults_for_new_estimates(self):
         settings = self.env['res.config.settings'].with_user(
             self.env.ref('base.user_admin'),

@@ -7,6 +7,7 @@
         <field name="arch" type="xml">
             <xpath expr="//field[@name='barcode']" position="after">
                 <field name="need_machine_cost"/>
+                <field name="need_travel_cost"/>
                 <field name="estimate_id" invisible="1"/>
             </xpath>
 

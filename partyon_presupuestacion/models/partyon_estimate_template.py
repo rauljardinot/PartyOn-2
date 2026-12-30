@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-from odoo import api, fields, models
+from odoo import fields, models
 
 
 class PartyonEstimateTemplate(models.Model):
@@ -100,20 +100,6 @@ class PartyonEstimateTemplateLine(models.Model):
     #         else:
     #             line.machine_time_total = 0.0
 
-    @api.model_create_multi
-    def create(self, vals_list):
-        for values in vals_list:
-            product = self.env['product.product'].browse(values.get('product_id')).exists()
-            if not product:
-                continue
-            calculation_method = self._get_calculation_method_from_uom(product.uom_id)
-            if calculation_method != 'manual' and values.get('calculation_method') in (None, 'manual'):
-                values['calculation_method'] = calculation_method
-            values.setdefault('uom_id', product.uom_id.id)
-            values.setdefault('name', product.display_name)
-            values.setdefault('cost_unit', product.standard_price)
-        return super().create(vals_list)
-
     def _prepare_estimate_line_values(self):
         self.ensure_one()
         return {
@@ -141,4 +127,7 @@ class PartyonEstimateTemplateLine(models.Model):
             'machine_product_type': self.machine_product_type,
             'machine_setup_time_total': self.machine_setup_time_total,
             'machine_setup_time_unit_sel': self.machine_setup_time_unit_sel,
+            'travel_distance_km': self.travel_distance_km,
+            'travel_duration_hours': self.travel_duration_hours,
+            'travel_worker_count': self.travel_worker_count,
         }

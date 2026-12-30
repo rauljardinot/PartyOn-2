@@ -366,15 +366,18 @@ class PartyonEstimate(models.Model):
             # This is a presentation change for estimates created from now on.
             # Existing database rows keep the field's False default.
             values['machine_lines_grouped'] = True
-        estimates = super().create(vals_list)
+        estimates = super(PartyonEstimate, self.with_context(skip_travel_cost_sync=True)).create(vals_list)
+        estimates = estimates.with_env(self.env)
         if not self.env.context.get('skip_machine_cost_sync'):
             estimates._sync_machine_cost_lines()
+        if not self.env.context.get('skip_travel_cost_sync'):
+            estimates._sync_travel_cost_lines()
         return estimates
 
     def write(self, vals):
         vals = dict(vals)
         # Sync once, after all line commands have been applied.
-        estimates = self.with_context(skip_machine_cost_sync=True) if 'line_ids' in vals else self
+        estimates = self.with_context(skip_machine_cost_sync=True, skip_travel_cost_sync=True) if 'line_ids' in vals else self
         rental_records = estimates.filtered(
             lambda estimate: vals.get('is_for_renting', estimate.is_for_renting)
         )
@@ -387,6 +390,8 @@ class PartyonEstimate(models.Model):
             result = super(PartyonEstimate, rental_records).write(rental_vals) and result
         if 'line_ids' in vals and not self.env.context.get('skip_machine_cost_sync'):
             self._sync_machine_cost_lines()
+        if 'line_ids' in vals and not self.env.context.get('skip_travel_cost_sync'):
+            self._sync_travel_cost_lines()
         return result
 
     def _sync_machine_cost_lines(self):
@@ -400,7 +405,9 @@ class PartyonEstimate(models.Model):
             setup_lines = existing.filtered('is_machine_setup_line')
             operation_lines = existing - setup_lines
             needed = self.env['partyon.estimate.line']
-            for line in estimate.line_ids.filtered(lambda item: not item.is_machine_cost_line and item.need_machine_cost):
+            for line in estimate.line_ids.filtered(
+                lambda item: not (item.is_machine_cost_line or item.is_travel_cost_line) and item.need_machine_cost
+            ):
                 machine_line = operation_lines.filtered(
                     lambda item: item.source_line_id == line
                 )
@@ -437,6 +444,25 @@ class PartyonEstimate(models.Model):
                 obsolete_setup.check_access('write')
                 obsolete_setup.sudo().unlink()
 
+    def _sync_travel_cost_lines(self):
+        """Keep one labour line per fuel line, preserving its original hourly cost."""
+        for estimate in self:
+            existing = estimate.line_ids.filtered('is_travel_cost_line')
+            needed = self.env['partyon.estimate.line']
+            for fuel in estimate.line_ids.filtered(lambda line: line.calculation_method == 'fuel'):
+                hours = fuel.travel_duration_hours * fuel.travel_worker_count
+                travel = fuel.travel_cost_line_ids.filtered(lambda line: line.estimate_id == estimate)[:1]
+                if travel:
+                    if travel.hours != hours:
+                        travel.hours = hours
+                else:
+                    travel = fuel._generate_travel_cost(hours)
+                needed |= travel
+            obsolete = existing - needed
+            if obsolete:
+                obsolete.check_access('write')
+                obsolete.sudo().unlink()
+
     def copy(self, default=None):
         values = dict(default or {})
         values.setdefault('name', _('Nuevo'))
@@ -445,7 +471,7 @@ class PartyonEstimate(models.Model):
         values.setdefault('approved_date', False)
         values['line_ids'] = [
             fields.Command.create(line._prepare_estimate_line_values())
-            for line in self.line_ids if not line.is_machine_cost_line
+            for line in self.line_ids if not (line.is_machine_cost_line or line.is_travel_cost_line)
         ]
         return super().copy(values)
 
@@ -497,8 +523,8 @@ class PartyonEstimate(models.Model):
             fields.Command.create(line._prepare_estimate_line_values())
             for line in self.template_id.line_ids
         )
-        # Machine-cost lines are only generated when adding lines through the
-        # estimate form, so applying a template never creates nor cleans them.
+        # Applying a template generates transport costs, but leaves the existing
+        # machine-cost workflow (manual generation from the estimate form) unchanged.
         self.with_context(skip_machine_cost_sync=True).write({
             'line_ids': commands,
             'estimate_category_id': self.template_id.category_id.id,
@@ -544,7 +570,11 @@ class PartyonEstimate(models.Model):
                 'machine_product_type': line.machine_product_type,
                 'machine_setup_time_total': line.machine_setup_time_total,
                 'machine_setup_time_unit_sel': line.machine_setup_time_unit_sel,
-            }) for line in self.line_ids if not line.is_machine_cost_line]
+                'travel_distance_km': line.travel_distance_km,
+                'travel_duration_hours': line.travel_duration_hours,
+                'travel_worker_count': line.travel_worker_count,
+                'fuel_consumption_per_km': line.fuel_consumption_per_km,
+            }) for line in self.line_ids if not (line.is_machine_cost_line or line.is_travel_cost_line)]
         })
         return {
             'type': 'ir.actions.act_window',

@@ -42,6 +42,16 @@
                                 <field name="product_machine_cost_setup"/>
                             </setting>
                         </block>
+                        <block title="Transporte" name="estimate_transport">
+                            <setting id="settings_product_travel_cost"
+                                     help="Producto con unidad Horas cuyo coste se aplicará a la mano de obra del desplazamiento.">
+                                <field name="product_travel_cost_id" options="{'no_create': True}"/>
+                            </setting>
+                            <setting id="settings_fuel_consumption_per_km"
+                                     help="Litros de gasolina por kilómetro. Por ejemplo, 0,08 equivale a 8 litros cada 100 km.">
+                                <field name="fuel_consumption_per_km"/>
+                            </setting>
+                        </block>
                     </app>
                 </xpath>
             </field>

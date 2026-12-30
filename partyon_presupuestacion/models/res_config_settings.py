@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-from odoo import api, fields, models
+from math import isfinite
+
+from odoo import _, api, fields, models
+from odoo.exceptions import ValidationError
+
 
 class ResConfigSettings(models.TransientModel):
     _inherit = "res.config.settings"
@@ -50,6 +54,27 @@ class ResConfigSettings(models.TransientModel):
         string='Producto de coste: Tiempo de poner Maquina',
         config_parameter='partyon_presupuestacion.product_machine_cost_setup',
     )
+    product_travel_cost_id = fields.Many2one(
+        'product.product',
+        string='Horas de desplazamiento',
+        config_parameter='partyon_presupuestacion.product_travel_cost_id',
+        domain=lambda self: [('uom_id', '=', self.env.ref('uom.product_uom_hour').id)],
+    )
+    fuel_consumption_per_km = fields.Float(
+        string='Consumo / km (l)',
+        digits=(16, 6),
+        config_parameter='partyon_presupuestacion.fuel_consumption_per_km',
+    )
+
+    @api.constrains('product_travel_cost_id', 'fuel_consumption_per_km')
+    def _check_transport_settings(self):
+        hour = self.env.ref('uom.product_uom_hour')
+        for settings in self:
+            if settings.product_travel_cost_id and settings.product_travel_cost_id.uom_id != hour:
+                raise ValidationError(_('El producto de «Horas de desplazamiento» debe tener como unidad Horas.'))
+            consumption = settings.fuel_consumption_per_km
+            if not isfinite(consumption) or consumption < 0 or (settings.product_travel_cost_id and not consumption):
+                raise ValidationError(_('El consumo de gasolina por kilómetro debe ser mayor que cero para configurar el transporte.'))
 
     @api.model
     def get_values(self):
