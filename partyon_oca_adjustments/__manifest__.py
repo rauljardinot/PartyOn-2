@@ -1,7 +1,7 @@
 {
     'name': 'PartyOn OCA Adjustments',
-    'version': '19.0.1.0.0',
-    'summary': 'Introducir el total con IVA en las líneas de factura',
+    'version': '19.0.1.1.0',
+    'summary': 'Total con IVA en líneas de factura y descarga de facturas en ZIP',
     'category': 'Accounting/Accounting',
     'author': 'PartyOn',
     'website': 'https://www.partyon.com',
