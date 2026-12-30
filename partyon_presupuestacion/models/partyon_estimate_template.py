@@ -134,6 +134,8 @@ class PartyonEstimateTemplateLine(models.Model):
             'uom_id': self.uom_id.id,
             'cost_unit': self.cost_unit,
             'renting_benefit_percent': self.renting_benefit_percent,
+            'use_custom_margin': self.use_custom_margin,
+            'custom_margin_percent': self.custom_margin_percent,
             'machine_time_total': self.machine_time_total,
             'machine_time_unit_sel': self.machine_time_unit_sel,
             'is_machine_cost_line': self.is_machine_cost_line,

@@ -27,6 +27,10 @@
                             <field name="discount_renting"
                                    invisible="not parent.is_for_renting"
                                    widget="percentage"/>
+                            <field name="use_custom_margin"
+                                   invisible="parent.is_for_renting or parent.margin_type != 'percent' or is_machine_cost_line"/>
+                            <field name="custom_margin_percent"
+                                   invisible="parent.is_for_renting or parent.margin_type != 'percent' or is_machine_cost_line or not use_custom_margin"/>
 
                             <separator string="Tiempo de Máquina" invisible="not need_machine_cost or is_machine_cost_line"/>
                             <field name="machine_time_total" invisible="not need_machine_cost or is_machine_cost_line"/>
@@ -238,7 +242,7 @@
                             <group>
                                 <group string="Configuración">
                                     <field name="margin_type" readonly="state != 'draft' or is_for_renting"/>
-                                    <field name="margin_value" invisible="margin_type == 'manual'"
+                                    <field name="margin_value" string="Margen global" invisible="margin_type == 'manual'"
                                            readonly="state != 'draft' or is_for_renting"/>
                                     <field name="manual_sale_price" invisible="margin_type != 'manual'"
                                            readonly="state != 'draft' or is_for_renting"/>
@@ -247,7 +251,7 @@
                                 <group string="Resultado">
                                     <field name="subtotal_cost"/>
                                     <field name="margin_amount"/>
-                                    <field name="margin_percent" widget="percentage"/>
+                                    <field name="margin_percent" string="Margen efectivo sobre coste" widget="percentage"/>
                                     <field name="sale_price" class="oe_subtotal_footer_separator"/>
                                     <field name="sale_tax_amount"/>
                                     <field name="sale_total"/>

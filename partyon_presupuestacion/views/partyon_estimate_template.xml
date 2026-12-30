@@ -18,6 +18,8 @@
                             <field name="time_unit_sel" invisible="calculation_method != 'hours'"/>
                             <field name="hours" invisible="calculation_method != 'hours'"/>
                             <field name="pieces" invisible="calculation_method not in ('area', 'volume', 'hours', 'length')"/>
+                            <field name="use_custom_margin" invisible="parent.margin_type != 'percent'"/>
+                            <field name="custom_margin_percent" invisible="parent.margin_type != 'percent' or not use_custom_margin"/>
 
                             <separator string="Tiempo de Máquina" invisible="not product_id or not need_machine_cost"/>
                             <field name="machine_time_total" invisible="not product_id or not need_machine_cost"/>
@@ -84,7 +86,7 @@
                             <field name="company_id" groups="base.group_multi_company"/>
                             <field name="currency_id" invisible="1"/>
                             <field name="margin_type"/>
-                            <field name="margin_value" invisible="margin_type == 'manual'"/>
+                            <field name="margin_value" string="Margen global" invisible="margin_type == 'manual'"/>
                             <field name="manual_sale_price" invisible="margin_type != 'manual'"/>
                             <field name="quote_detail_mode"/>
                         </group>

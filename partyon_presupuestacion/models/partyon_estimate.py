@@ -253,14 +253,15 @@ class PartyonEstimate(models.Model):
     @api.depends(
         'subtotal_cost', 'margin_type', 'margin_value', 'manual_sale_price',
         'is_for_renting', 'line_ids.cost_subtotal', 'line_ids.discount_renting',
-        'line_ids.renting_benefit_percent',
+        'line_ids.renting_benefit_percent', 'line_ids.use_custom_margin',
+        'line_ids.custom_margin_percent', 'line_ids.is_machine_cost_line',
     )
     def _compute_sale_price(self):
         for estimate in self:
             if estimate.is_for_renting:
                 sale_price = sum(estimate._get_renting_sale_subtotals().values())
             elif estimate.margin_type == 'percent':
-                sale_price = estimate.subtotal_cost * (1.0 + estimate.margin_value / 100.0)
+                sale_price = sum(line._get_percent_sale_subtotal() for line in estimate.line_ids)
             elif estimate.margin_type == 'amount':
                 sale_price = estimate.subtotal_cost + estimate.margin_value
             else:
@@ -539,6 +540,8 @@ class PartyonEstimate(models.Model):
                 'uom_id': line.uom_id.id,
                 'cost_unit': line.cost_unit,
                 'renting_benefit_percent': line.renting_benefit_percent,
+                'use_custom_margin': line.use_custom_margin,
+                'custom_margin_percent': line.custom_margin_percent,
                 'machine_time_total': line.machine_time_total,
                 'machine_time_unit_sel': line.machine_time_unit_sel,
                 'machine_product_type': line.machine_product_type,

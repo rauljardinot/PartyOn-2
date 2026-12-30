@@ -92,6 +92,17 @@ class PartyonEstimateCostMixin(models.AbstractModel):
         store=True,
         currency_field='currency_id',
     )
+    use_custom_margin = fields.Boolean(
+        string='Aplicar margen propio',
+        help='Sustituye el margen global solo en esta línea. Use 0 % para venderla a coste.',
+    )
+    custom_margin_percent = fields.Float(string='Margen propio (%)')
+
+    @api.constrains('use_custom_margin', 'custom_margin_percent')
+    def _check_custom_margin_percent(self):
+        for line in self:
+            if line.use_custom_margin and line.custom_margin_percent < 0:
+                raise ValidationError(_('El margen propio no puede ser negativo.'))
 
     time_unit_sel = fields.Selection(
         [("minutes", "Minutos"),
@@ -548,6 +559,8 @@ class PartyonEstimateLine(models.Model):
             'cost_unit': self.cost_unit,
             'discount_renting': self.discount_renting,
             'renting_benefit_percent': self.renting_benefit_percent,
+            'use_custom_margin': self.use_custom_margin,
+            'custom_margin_percent': self.custom_margin_percent,
             'machine_time_total': self.machine_time_total,
             'machine_time_unit_sel': self.machine_time_unit_sel,
             'machine_product_type': self.machine_product_type,
@@ -566,12 +579,20 @@ class PartyonEstimateLine(models.Model):
             line.remaining_quantity = max(available - line.quantity, 0.0)
             line.shortage_quantity = max(line.quantity - available, 0.0)
 
+    def _get_percent_sale_subtotal(self):
+        self.ensure_one()
+        margin = self.estimate_id.margin_value
+        if self.use_custom_margin and not self.is_machine_cost_line:
+            margin = self.custom_margin_percent
+        return self.cost_subtotal * (1.0 + margin / 100.0)
+
     @api.depends(
         'quantity', 'cost_subtotal', 'estimate_id.sale_price',
         'estimate_id.subtotal_cost', 'estimate_id.line_ids.cost_subtotal',
         'estimate_id.is_for_renting', 'estimate_id.margin_type',
         'estimate_id.margin_value', 'estimate_id.manual_sale_price',
         'discount_renting', 'renting_benefit_percent',
+        'use_custom_margin', 'custom_margin_percent', 'is_machine_cost_line',
     )
     def _compute_sale_values(self):
         renting_subtotals_by_estimate = {}
@@ -583,6 +604,8 @@ class PartyonEstimateLine(models.Model):
                 if estimate.id not in renting_subtotals_by_estimate:
                     renting_subtotals_by_estimate[estimate.id] = estimate._get_renting_sale_subtotals()
                 sale_subtotal = renting_subtotals_by_estimate[estimate.id].get(line.id, 0.0)
+            elif estimate.margin_type == 'percent':
+                sale_subtotal = line._get_percent_sale_subtotal()
             elif estimate.margin_type == 'manual':
                 sale_subtotal = (
                     estimate.manual_sale_price * line.cost_subtotal / estimate.subtotal_cost
